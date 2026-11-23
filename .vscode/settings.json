@@ -1,0 +1,11 @@
+{
+  // %OS% is "Windows_NT" on Windows and unset elsewhere, so Windows gets its own target dir
+  // (target/Windows_NT) while Linux/WSL uses the default `target/`, shared with `nix develop`,
+  // `nix run .#isolated` and `nix run .#test`.
+  // Not `rust-analyzer.cargo.targetDir`: the extension only expands ${env:...} in the
+  // server.extraEnv setting (unset variables become an empty string).
+  // Absolute, because a relative CARGO_TARGET_DIR is resolved against the cwd of each cargo call.
+  "rust-analyzer.server.extraEnv": {
+    "CARGO_TARGET_DIR": "${workspaceFolder}/target/${env:OS}"
+  }
+}
