@@ -19,107 +19,118 @@
             inherit system;
             config.allowUnfreePredicate = pkg: builtins.elem (inputs.nixpkgs.lib.getName pkg) [ "claude-code" ];
           };
-          # Latest stable for development (e.g. a current rust-analyzer)
-          rust = with inputs.fenix.packages.${system}; combine [
-            stable.toolchain
-          ];
-          # Pinned to the MSRV (`rust-version` in Cargo.toml), used by `nix run .#test`.
-          # Update both together.
+          lib = pkgs.lib;
+          fenix = inputs.fenix.packages.${system};
+
+          # Latest stable for `nix develop` and `nix run .#isolated` (e.g. a current rust-analyzer)
+          rust = fenix.stable.toolchain;
+          # Pinned to the MSRV (`rust-version` in Cargo.toml), used by `nix run .#test`, also when
+          # called from `nix develop` or `nix run .#isolated`. Update both together.
           rustMsrvChannel = {
             channel = "1.89.0";
             sha256 = "sha256-+9FmLhAOezBZCOziO0Qct1NOrfpjNsXxc/8I0c7BdKE=";
           };
-          rustMsrv = with inputs.fenix.packages.${system}; combine [
-            (toolchainOf rustMsrvChannel).toolchain
+          rustMsrv = fenix.combine [
+            (fenix.toolchainOf rustMsrvChannel).toolchain
             # For the browser tests of imbuf-websys
-            (targets.wasm32-unknown-unknown.toolchainOf rustMsrvChannel).rust-std
+            (fenix.targets.wasm32-unknown-unknown.toolchainOf rustMsrvChannel).rust-std
           ];
-          # Runs the imbuf-websys tests in a headless Firefox. Firefox and geckodriver are only
-          # packaged for Linux in nixpkgs
-          wasmTestInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
-            pkgs.wasm-pack
-            pkgs.firefox
-            pkgs.geckodriver
-          ];
-          rustNightlyWithMiri = with inputs.fenix.packages.${system}; combine [
-            (latest.withComponents [
-              "rustc"
-              "cargo"
-              "miri"
-            ])
-          ];
-          # Required to build and run the imbuf-opencv test suite.
-          opencvBuildInputs = [
+          rustNightlyWithMiri = fenix.latest.withComponents [ "rustc" "cargo" "miri" ];
+
+          # Everything needed to build the workspace, besides the Rust toolchain
+          buildTools = [
             pkgs.stdenv.cc
             pkgs.llvmPackages.libclang
             pkgs.cmake
             pkgs.opencv
             pkgs.pkg-config
-          ];
-          commonBuildInputs = [
-            rust
             pkgs.git
-          ] ++ opencvBuildInputs;
-          # Shared by `nix develop` and `nix run .#isolated`
-          greet = ''
-            echo "Deterministic dev shell: $(rustc --version), $(cargo --version)"
-          '';
-          libraryDirs = map (pkg: "${pkg}/lib") [
-            pkgs.llvmPackages.libclang.lib
-            pkgs.opencv
-            pkgs.stdenv.cc.cc.lib
-            pkgs.openssl.out
+            pkgs.coreutils
           ];
-          rustRpathFlags = pkgs.lib.concatMapStringsSep " " (dir: "-C link-arg=-Wl,-rpath,${dir}") libraryDirs;
-          # Binaries find their libraries via rpath, so no LD_LIBRARY_PATH is needed.
-          # Shared by the dev shell, the isolated shell and the apps, so they share cargo's
-          # build cache (different RUSTFLAGS would rebuild everything)
+          # Runs the imbuf-websys tests in a headless Firefox. Firefox and geckodriver are only
+          # packaged for Linux in nixpkgs
+          wasmTestTools = lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+            pkgs.wasm-pack
+            pkgs.firefox
+            pkgs.geckodriver
+          ];
+
+          # Links the native binaries with the rpath of these libraries, so no LD_LIBRARY_PATH is
+          # needed. Not with RUSTFLAGS: cargo doesn't apply them to build scripts and proc-macros
+          # with --target (e.g. wasm32), so the wasm build would replace the native ones in target/.
+          rpathLinker = pkgs.writeShellScript "cc-with-rpath" ''
+            exec ${pkgs.stdenv.cc}/bin/cc ${lib.concatMapStringsSep " " (pkg: "-Wl,-rpath,${pkg}/lib") [
+              pkgs.llvmPackages.libclang.lib
+              pkgs.opencv
+              pkgs.stdenv.cc.cc.lib
+              pkgs.openssl.out
+            ]} "$@"
+          '';
+
+          # The build environment of `nix develop`, `nix run .#isolated` and `nix run .#test`.
+          # All of them build in target/, so they must not differ in a variable tracked by a build
+          # script. Otherwise switching between them reruns e.g. opencv's for minutes, which
+          # tracks CC, CXX, AR, PKG_CONFIG_PATH, SOURCE_DATE_EPOCH, ...
+          # Toolchains of different versions (e.g. stable and MSRV) don't invalidate each other.
           devEnv = {
+            "CARGO_TARGET_${pkgs.stdenv.hostPlatform.rust.cargoEnvVarTarget}_LINKER" = "${rpathLinker}";
             # Don't let the host's libraries shadow the rpath
             LD_LIBRARY_PATH = "";
-            RUSTFLAGS = rustRpathFlags;
-            RUSTDOCFLAGS = rustRpathFlags;
             LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
             # The unwrapped libclang used by the opencv binding generator doesn't know
             # the include paths of the nix toolchain ('type_traits' file not found).
-            OPENCV_CLANG_ARGS = pkgs.lib.concatStringsSep " " (
+            OPENCV_CLANG_ARGS = lib.concatStringsSep " " (
               let
                 gcc = pkgs.stdenv.cc.cc;
                 cxxInclude = "${gcc}/include/c++/${gcc.version}";
-                clangMajor = pkgs.lib.versions.major pkgs.llvmPackages.libclang.version;
+                clangMajor = lib.versions.major pkgs.llvmPackages.libclang.version;
               in
-              pkgs.lib.optionals pkgs.stdenv.cc.isGNU [
+              lib.optionals pkgs.stdenv.cc.isGNU [
                 "-isystem ${cxxInclude}"
                 "-isystem ${cxxInclude}/${pkgs.stdenv.hostPlatform.config}"
               ]
               ++ [
                 "-isystem ${pkgs.llvmPackages.libclang.lib}/lib/clang/${clangMajor}/include"
               ]
-              ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+              ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
                 "-idirafter ${pkgs.stdenv.cc.libc.dev}/include"
               ]
             );
-            PKG_CONFIG_PATH = pkgs.lib.makeSearchPath "lib/pkgconfig" [
+            PKG_CONFIG_PATH = lib.makeSearchPath "lib/pkgconfig" [
               pkgs.glib.dev
               pkgs.opencv
             ];
+            # `nix develop` always exports it (with this default), so the others need it as well
+            SOURCE_DATE_EPOCH = "315532800";
           };
-          # Miri cannot execute the OpenCV FFI calls of imbuf-opencv, so it only
-          # covers the pure Rust imbuf crate.
-          miriScript = pkgs.writeShellScript "miri" ''
-            export PATH="${rustNightlyWithMiri}/bin:${pkgs.stdenv.cc}/bin:${pkgs.openssl.out}/bin:$PATH"
-            export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib pkgs.openssl.out ]}"
-            exec ${rustNightlyWithMiri}/bin/cargo miri test -p imbuf-image -p imbuf
+          # Cargo hashes the absolute path of the dependencies' sources (e.g. of opencv) into
+          # its fingerprints. So CARGO_HOME must have the same path on the host and in
+          # `nix run .#isolated`, whose HOME is an empty tmpfs. The workspace has the same path in both.
+          setCargoHome = ''
+            export CARGO_HOME="$(git rev-parse --show-toplevel)/target/cargo-home"
           '';
-          testMsrvScript = pkgs.writeShellScript "test-msrv" ''
+          greet = ''
+            echo "Deterministic dev shell: $(rustc --version), $(cargo --version)"
+          '';
+
+          # The whole test suite with the MSRV toolchain. Arguments are passed to `cargo test`.
+          # Runs with exactly devEnv, so it builds the same on the host (e.g. in `nix develop`)
+          # and in `nix run .#isolated`. Only variables that don't affect the build are passed on.
+          testScript = pkgs.writeShellScript "test" ''
             set -euo pipefail
-            # Like the dev shell, also when run outside of it: libclang for the opencv binding
-            # generator, the rpath for the test binaries
-            ${pkgs.lib.toShellVars devEnv}
-            export ${pkgs.lib.concatStringsSep " " (builtins.attrNames devEnv)}
-            export PATH="${rustMsrv}/bin:${pkgs.lib.makeBinPath (opencvBuildInputs ++ wasmTestInputs ++ [ pkgs.git ])}:$PATH"
-            # Don't invalidate the build cache of the development toolchain
-            export CARGO_TARGET_DIR="''${CARGO_TARGET_DIR:-target/msrv}"
+            pass=()
+            for var in HOME TERM SSL_CERT_FILE RUST_BACKTRACE CARGO_LOG; do
+              if [ -n "''${!var-}" ]; then pass+=("$var=''${!var}"); fi
+            done
+            exec ${pkgs.coreutils}/bin/env -i "''${pass[@]}" \
+              ${lib.escapeShellArgs (lib.mapAttrsToList (name: value: "${name}=${value}") devEnv)} \
+              PATH=${lib.makeBinPath ([ rustMsrv ] ++ buildTools ++ wasmTestTools)} \
+              ${testInDevEnv} "$@"
+          '';
+          testInDevEnv = pkgs.writeShellScript "test-in-dev-env" ''
+            set -euo pipefail
+            cd "$(git rev-parse --show-toplevel)"
+            ${setCargoHome}
             rustc --version
             cargo test --workspace --all-features "$@"
             ${if pkgs.stdenv.hostPlatform.isLinux then ''
@@ -129,16 +140,24 @@
               echo "Skipping the browser tests of imbuf-websys (Firefox is only packaged for Linux)"
             ''}
           '';
+
+          # Miri cannot execute the OpenCV FFI calls of imbuf-opencv, so it only
+          # covers the pure Rust imbuf crate.
+          miriScript = pkgs.writeShellScript "miri" ''
+            export PATH="${rustNightlyWithMiri}/bin:${pkgs.stdenv.cc}/bin:${pkgs.openssl.out}/bin:$PATH"
+            export LD_LIBRARY_PATH="${lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib pkgs.openssl.out ]}"
+            exec ${rustNightlyWithMiri}/bin/cargo miri test -p imbuf-image -p imbuf
+          '';
           coverageScript = inputs.devtools.lib.cargoTarpaulin {
             inherit pkgs rust;
-            path = opencvBuildInputs ++ [ pkgs.git ];
+            path = buildTools;
             env = devEnv;
           };
+
           isolated = inputs.devtools.lib.isolated {
             inherit pkgs inputs;
             name = "imbuf-isolated-dev";
-            packages = commonBuildInputs ++ [
-              pkgs.coreutils
+            packages = [ rust ] ++ buildTools ++ [
               pkgs.curl
               pkgs.findutils
               pkgs.diffutils
@@ -162,28 +181,33 @@
             ];
             env = devEnv;
             # `nix run .#test`, `.#miri` and `.#coverage` without downloading the toolchains
-            extraStorePaths = [ testMsrvScript miriScript coverageScript ];
-            shellHook = greet;
+            extraStorePaths = [ testScript miriScript coverageScript ];
+            shellHook = greet + setCargoHome;
           };
         in
         {
-          devShells.default = pkgs.mkShell ({
-            buildInputs = commonBuildInputs ++ [
-              pkgs.bashInteractive
+          devShells.default = pkgs.mkShellNoCC {
+            # Combined into one package, as the setup hooks of the packages themselves would export
+            # CC, CXX, AR, PKG_CONFIG, ... which differ from `nix run .#isolated` (see devEnv)
+            packages = [
+              (pkgs.buildEnv {
+                name = "imbuf-dev-tools";
+                paths = [ rust pkgs.bashInteractive ] ++ buildTools;
+                pathsToLink = [ "/bin" ];
+              })
             ];
+            env = devEnv;
+            shellHook = greet + setCargoHome;
+          };
 
-            shellHook = greet;
-          } // devEnv);
+          apps.test = {
+            type = "app";
+            program = toString testScript;
+          };
 
           apps.miri = {
             type = "app";
             program = toString miriScript;
-          };
-
-          # Runs the whole test suite with the MSRV toolchain. Arguments are passed to `cargo test`.
-          apps.test = {
-            type = "app";
-            program = toString testMsrvScript;
           };
 
           apps.coverage = {
@@ -194,7 +218,7 @@
           # nix run .#isolated [dir], see isolated.nix of nix-devtools
           apps.isolated = {
             type = "app";
-            program = pkgs.lib.getExe isolated;
+            program = lib.getExe isolated;
           };
         };
     };
