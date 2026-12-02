@@ -1,3 +1,8 @@
+# 0.4.1
+
+- Add `LayoutImageView<'a, T, N>` (owned: `LayoutImage<T, N>`), an enum of a planar `ImageView<'a, T, N>` and an interleaved `ImageView<'a, [T; N], 1>`, for images whose layout is only known at runtime. `From` both layouts is free, converting into an `ImageView` (`into_planar`/`into_interleaved` or `From`) transposes the pixels for the other layout. It converts into `DynamicImageView` with `From` and back with `TryFrom` (failing with `IncompatibleImageError`): a single channel becomes `Interleaved`, `N` channels `Planar`.
+- Add `IncompatibleImage::new`, so conversions in other crates (e.g. `imbuf-color`) can hand back their input.
+
 # 0.4.0
 
 - Breaking: Converting a `DynamicImageView` into an `ImageView<T, CHANNELS>` (owned, `&` and `&mut`) fails, if the number of channels isn't exactly `CHANNELS`. Previously, additional channels were silently dropped (e.g. RGB from RGBA). Select the channels explicitly before the conversion instead.

@@ -52,6 +52,7 @@ code in this repository is exactly the code you would write.
 ## Workspace layout
 
 - `imbuf` - the core buffer crate.
+- `imbuf-color` - Newtypes for color models (Luma, RGB, BGR, with alpha, interleaved and planar).
 - `imbuf-opencv` - OpenCV bindings.
 - `imbuf-image` - `image` crate conversions.
 - `imbuf-tiff` - TIFF decoding with raw samples (any sample type, one channel per page).

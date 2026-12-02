@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
   "imbuf",
+  "imbuf-color",
   "imbuf-image",
   "imbuf-opencv",
   "imbuf-tiff",
