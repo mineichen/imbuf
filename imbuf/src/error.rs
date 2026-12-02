@@ -21,6 +21,12 @@ pub struct IncompatibleImage<TInput> {
 }
 
 impl<TInput> IncompatibleImage<TInput> {
+    /// For conversions outside of this crate, which hand back their input
+    #[must_use]
+    pub const fn new(image: TInput, error: IncompatibleImageError) -> Self {
+        Self { image, error }
+    }
+
     /// Drops the image and returns the cause
     #[must_use]
     pub fn into_error(self) -> impl Error + Send + Sync + 'static {

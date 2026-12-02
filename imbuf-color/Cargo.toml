@@ -1,0 +1,23 @@
+[package]
+name = "imbuf-color"
+version = "0.4.0"
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Newtypes for the color models of imbuf images (Luma, RGB, BGR, with alpha, interleaved and planar), which document the channel order in the type."
+readme = "README.md"
+keywords = ["image", "color", "rgb", "buffer"]
+categories = ["multimedia::images", "data-structures"]
+
+[dependencies]
+bytemuck.workspace = true
+imbuf.workspace = true
+
+[dev-dependencies]
+assert_matches.workspace = true
+testresult.workspace = true
+
+[lints]
+workspace = true

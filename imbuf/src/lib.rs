@@ -8,6 +8,7 @@ mod dynamic_channel;
 mod dynamic_image;
 mod error;
 mod image;
+mod layout_image;
 mod pixel;
 mod shared_vec;
 mod transpose;
@@ -23,6 +24,7 @@ pub use error::{
     IncompatibleImageError, InvalidLenError, OverflowBufferLenError, PixelLayout,
 };
 pub use image::{Image, ImageView};
+pub use layout_image::{LayoutImage, LayoutImageView};
 pub use pixel::{PixelType, PixelTypePrimitive};
 pub use vtable::ImageChannelVTable;
 

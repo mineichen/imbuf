@@ -12,6 +12,7 @@
 A 2x2 RGB image can either be interleaved (memory: rgbrgbrgbrgb) or planar(memory: rrrrggggbbbb)
 Interleaved RGB images are stored as `Image<[u8;3], 1>`, whereas planar images are stored as `Image<u8, 3>`.
 This crate provides utilities functions to go from one representation to the other.
+If the layout is only known at runtime, [`LayoutImage<u8, 3>`](LayoutImage) holds either of them.
 
 ## Channels
 

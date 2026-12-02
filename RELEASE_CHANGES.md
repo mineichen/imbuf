@@ -2,7 +2,8 @@
 
 Pending changes for the upcoming releases of the unreleased `imbuf-image` /
 `imbuf-opencv` / `imbuf-tiff` / `imbuf-websys` 0.1.0 crates. `imbuf` changes are listed in `imbuf/Releases.md`
-(0.4.0), further breaking `imbuf` changes are tracked in `BREAKING_CHANGES.md`.
+(0.4.0), `imbuf-color` changes in `imbuf-color/RELEASES.md`, further breaking `imbuf` changes are
+tracked in `BREAKING_CHANGES.md`.
 
 ## imbuf-image 0.1.0 (unreleased)
 
