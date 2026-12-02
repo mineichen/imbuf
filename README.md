@@ -5,6 +5,12 @@ the same buffer can be shared, borrowed, or owned by different Storage implement
 The core idea is that **anyone can add support for any storage**. There is no
 privileged set of "known" storages.
 
+## Slides
+
+An overview of the design: [view online](https://mineichen.github.io/imbuf/) or
+[download as PDF](https://mineichen.github.io/imbuf/imbuf.pdf).
+They are built from [`docs/slides`](docs/slides) with `nix run .#slides`.
+
 ## Why integrations live in separate crates
 
 If `imbuf` provided `Into<imbuf::Image<_, _>>` for a specific external type, we

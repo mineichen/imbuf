@@ -154,6 +154,36 @@
             env = devEnv;
           };
 
+          # Slides in docs/slides, with the Typst packages and fonts from nixpkgs, so no download is needed
+          slidesFonts = pkgs.ibm-plex;
+          slidesTypst = pkgs.typst.passthru.wrapper {
+            packages = ps: [ ps.touying_0_8_0 ps.fletcher_0_5_8 ];
+            fonts = [ slidesFonts ];
+          };
+          slidesTools = [ slidesTypst pkgs.touying pkgs.coreutils pkgs.gnused pkgs.git ];
+          # Writes target/slides/{imbuf.pdf, imbuf.pdfpc, index.html}. The HTML export (touying-exporter)
+          # compiles with typst-py, which finds the packages of slidesTypst in $XDG_DATA_HOME/typst/packages
+          slidesScript = pkgs.writeShellScript "slides" ''
+            set -euo pipefail
+            export PATH=${lib.makeBinPath slidesTools}
+            cd "$(git rev-parse --show-toplevel)"
+            out=target/slides
+            mkdir -p "$out"
+            typst compile --root . docs/slides/imbuf.typ "$out/imbuf.pdf"
+            typst eval --root . --in docs/slides/imbuf.typ "query(<pdfpc-file>).first().value" > "$out/imbuf.pdfpc"
+            XDG_DATA_HOME=${slidesTypst}/lib touying compile --root . --format html \
+              --font-paths ${slidesFonts} --output "$out/index.html" docs/slides/imbuf.typ
+            sed -i 's|<title>Touying</title>|<title>imbuf</title>|' "$out/index.html"
+            echo "Slides written to $out"
+          '';
+          # Presenter console with speaker notes, next slide and timer
+          presentScript = pkgs.writeShellScript "present" ''
+            set -euo pipefail
+            cd "$(${pkgs.git}/bin/git rev-parse --show-toplevel)"
+            if [ ! -e target/slides/imbuf.pdf ]; then ${slidesScript}; fi
+            exec ${lib.getExe pkgs.pdfpc} target/slides/imbuf.pdf "$@"
+          '';
+
           isolated = inputs.devtools.lib.isolated {
             inherit pkgs inputs;
             name = "imbuf-isolated-dev";
@@ -171,6 +201,7 @@
               pkgs.procps
               pkgs.ripgrep
               pkgs.opencode
+              slidesTypst
             ];
             claude.pluginDirs = [
               (inputs.devtools.lib.claudeRustAnalyzer {
@@ -181,7 +212,7 @@
             ];
             env = devEnv;
             # `nix run .#test`, `.#miri` and `.#coverage` without downloading the toolchains
-            extraStorePaths = [ testScript miriScript coverageScript ];
+            extraStorePaths = [ testScript miriScript coverageScript slidesScript ];
             shellHook = greet + setCargoHome;
           };
         in
@@ -192,7 +223,7 @@
             packages = [
               (pkgs.buildEnv {
                 name = "imbuf-dev-tools";
-                paths = [ rust pkgs.bashInteractive ] ++ buildTools;
+                paths = [ rust pkgs.bashInteractive slidesTypst pkgs.tinymist ] ++ buildTools;
                 pathsToLink = [ "/bin" ];
               })
             ];
@@ -213,6 +244,18 @@
           apps.coverage = {
             type = "app";
             program = toString coverageScript;
+          };
+
+          # Builds the slides of docs/slides into target/slides (PDF, pdfpc notes and HTML)
+          apps.slides = {
+            type = "app";
+            program = toString slidesScript;
+          };
+
+          # Presents target/slides/imbuf.pdf with pdfpc (builds it first, if missing)
+          apps.present = {
+            type = "app";
+            program = toString presentScript;
           };
 
           # nix run .#isolated [dir], see isolated.nix of nix-devtools
