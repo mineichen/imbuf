@@ -1,0 +1,81 @@
+name: Release
+
+# Publishes the crate of the pushed tag to crates.io
+on:
+  push:
+    tags:
+      # imbuf and imbuf-color, which share their version
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      # Plugin crates (imbuf-*) with independent versions
+      - "image[0-9]+.[0-9]+.[0-9]+"
+      - "opencv[0-9]+.[0-9]+.[0-9]+"
+      - "tiff[0-9]+.[0-9]+.[0-9]+"
+      - "websys[0-9]+.[0-9]+.[0-9]+"
+
+permissions:
+  contents: read
+
+jobs:
+  crate:
+    name: Check version
+    runs-on: ubuntu-latest
+    outputs:
+      name: ${{ steps.crate.outputs.name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get the crate of the tag and compare the versions
+        id: crate
+        run: |
+          version="${GITHUB_REF_NAME##*[a-z]}"
+          prefix="${GITHUB_REF_NAME%"$version"}"
+          if [ "$prefix" = v ]; then
+            # imbuf-color has the same version, but isn't published
+            name=imbuf
+            crates=(imbuf imbuf-color)
+          else
+            name="imbuf-$prefix"
+            crates=("$name")
+          fi
+          metadata="$(cargo metadata --no-deps --format-version 1)"
+          for crate in "${crates[@]}"; do
+            actual="$(jq -r --arg crate "$crate" '.packages[] | select(.name == $crate).version' <<< "$metadata")"
+            if [ "$actual" != "$version" ]; then
+              echo "::error::Tag $GITHUB_REF_NAME requires version $version of $crate, but its Cargo.toml has '$actual'"
+              exit 1
+            fi
+          done
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+  test:
+    name: Test
+    needs: crate
+    uses: ./.github/workflows/test.yml
+
+  publish:
+    name: Publish ${{ needs.crate.outputs.name }}
+    needs: [crate, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Trusted publishing: crates.io issues a short-lived token for this workflow
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702 # v31.11.2
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Authenticate with crates.io
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
+      # The dev shell has the native dependencies to verify imbuf-opencv
+      - name: Publish
+        run: nix develop --command cargo publish -p "$CRATE"
+        env:
+          CRATE: ${{ needs.crate.outputs.name }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

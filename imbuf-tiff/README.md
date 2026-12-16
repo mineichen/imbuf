@@ -25,3 +25,17 @@ let image = imbuf_tiff::load_from_memory(data)?;
 # Ok(())
 # }
 ```
+
+Pages with more than 256 MiB and strips or tiles with more than 128 MiB of
+encoded data are rejected by default. Change the limits to load larger images
+from a trusted source:
+
+```rust
+# fn load(data: &[u8]) -> std::io::Result<()> {
+let mut options = imbuf_tiff::LoadOptions::default();
+options.decoding_buffer_size = usize::MAX;
+options.intermediate_buffer_size = usize::MAX;
+let image = imbuf_tiff::load_from_memory_with(data, &options)?;
+# Ok(())
+# }
+```
