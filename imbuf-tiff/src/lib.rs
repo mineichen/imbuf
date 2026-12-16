@@ -8,9 +8,62 @@ use std::{
 use imbuf::{DynamicImage, DynamicImageChannel, PixelTypePrimitive};
 use tiff::{
     ColorType, TiffError,
-    decoder::{Decoder, DecodingResult},
+    decoder::{Decoder, DecodingResult, Limits},
     tags::{PhotometricInterpretation, PlanarConfiguration, Tag},
 };
+
+/// Options for [`load_from_memory_with`]. The default behaves like [`load_from_memory`].
+///
+/// Mirrors the fields and defaults of `tiff::decoder::Limits`. That type isn't part of the API, so
+/// `tiff` can be updated without a breaking change.
+///
+/// Options may be added in the future, so modify the default to create it:
+///
+/// ```
+/// let mut options = imbuf_tiff::LoadOptions::default();
+/// options.decoding_buffer_size = usize::MAX;
+/// options.intermediate_buffer_size = usize::MAX;
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct LoadOptions {
+    /// Maximum size of a decoded page in bytes. The default is 256 MiB.
+    ///
+    /// It applies to each page and not to the sum of all pages. Only raise it for trusted sources:
+    /// A small malformed TIFF can request huge allocations, which abort the process, if they fail.
+    pub decoding_buffer_size: usize,
+    /// Maximum size of the value of a tag in bytes. The default is 1 MiB.
+    ///
+    /// `tiff` 0.11.3 doesn't enforce it.
+    pub ifd_value_size: usize,
+    /// Maximum encoded (e.g. compressed) size of a single strip or tile in bytes. The default is
+    /// 128 MiB.
+    ///
+    /// Uncompressed pages can consist of a single strip, which is as large as the page. So this
+    /// usually has to be raised together with [`LoadOptions::decoding_buffer_size`].
+    pub intermediate_buffer_size: usize,
+}
+
+impl Default for LoadOptions {
+    fn default() -> Self {
+        let limits = Limits::default();
+        Self {
+            decoding_buffer_size: limits.decoding_buffer_size,
+            ifd_value_size: limits.ifd_value_size,
+            intermediate_buffer_size: limits.intermediate_buffer_size,
+        }
+    }
+}
+
+impl LoadOptions {
+    fn limits(&self) -> Limits {
+        let mut limits = Limits::default();
+        limits.decoding_buffer_size = self.decoding_buffer_size;
+        limits.ifd_value_size = self.ifd_value_size;
+        limits.intermediate_buffer_size = self.intermediate_buffer_size;
+        limits
+    }
+}
 
 /// Decodes a TIFF from `data` into an [`imbuf::DynamicImage`] with its raw samples.
 ///
@@ -26,18 +79,28 @@ use tiff::{
 ///   and a 5-band `u8` page becomes `[u8; 5]`.
 /// - Samples are loaded as-is, which includes `u8`, `u16`, `u32`, `u64`, `i8`, `i16`, `i32`,
 ///   `i64`, `f32` and `f64`, e.g. a grayscale `u32` TIFF becomes `imbuf::Image<u32, 1>`.
+/// - Pages with more than 256 MiB and strips or tiles with more than 128 MiB of encoded data are
+///   rejected. Use [`load_from_memory_with`] to load larger ones.
 ///
 /// # Errors
 /// - [`io::ErrorKind::Unsupported`], if `data` is not a TIFF, if it is a multi-page document or
 ///   if a page can't be loaded as raw samples (e.g. CMYK, YCbCr, palette, planar or 1 bit pages)
 /// - [`io::ErrorKind::InvalidData`], if the TIFF is malformed, has a zero dimension or has no
 ///   full resolution image page
-/// - [`io::ErrorKind::OutOfMemory`], if the decoding limits of `tiff` are exceeded
+/// - [`io::ErrorKind::OutOfMemory`], if a page exceeds the limits of [`LoadOptions`]
 pub fn load_from_memory(data: &[u8]) -> io::Result<DynamicImage> {
+    load_from_memory_with(data, &LoadOptions::default())
+}
+
+/// Like [`load_from_memory`], but with custom [`LoadOptions`], e.g. to load larger images
+///
+/// # Errors
+/// Same as [`load_from_memory`]
+pub fn load_from_memory_with(data: &[u8], options: &LoadOptions) -> io::Result<DynamicImage> {
     if !is_tiff(data) {
         return Err(io::Error::new(io::ErrorKind::Unsupported, "Not a TIFF"));
     }
-    load(data).map_err(|Error(error)| error)
+    load(data, options).map_err(|Error(error)| error)
 }
 
 /// Checks the byte order mark and the magic number of TIFF and BigTIFF
@@ -135,8 +198,8 @@ fn page_kind<R: Read + Seek>(decoder: &mut Decoder<R>) -> Result<PageKind, Error
     )
 }
 
-fn load(data: &[u8]) -> Result<DynamicImage, Error> {
-    let mut decoder = Decoder::new(io::Cursor::new(data))?;
+fn load(data: &[u8], options: &LoadOptions) -> Result<DynamicImage, Error> {
+    let mut decoder = Decoder::new(io::Cursor::new(data))?.with_limits(options.limits());
     let mut channels = Vec::new();
     let mut image_pages = 0_usize;
     let mut multi_page = false;
@@ -357,6 +420,63 @@ mod tests {
             .err()
             .ok_or("expected an error")?;
         assert_ne!(error.kind(), io::ErrorKind::Unsupported, "{error}");
+        Ok(())
+    }
+
+    fn with_decoding_buffer_size(decoding_buffer_size: usize) -> LoadOptions {
+        LoadOptions {
+            decoding_buffer_size,
+            ..LoadOptions::default()
+        }
+    }
+
+    #[test]
+    fn load_tiff_with_decoding_buffer_size() -> TestResult {
+        let tiff = encode::<colortype::Gray16>(2, 2, &[1, 2, 3, 4])?;
+
+        let image = load_from_memory_with(&tiff, &with_decoding_buffer_size(8))?;
+        assert_eq!(Image::<u16, 1>::try_from(image)?.buffer(), &[1, 2, 3, 4]);
+        assert_error(
+            load_from_memory_with(&tiff, &with_decoding_buffer_size(7)),
+            io::ErrorKind::OutOfMemory,
+            "limits exceeded",
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn load_tiff_decoding_buffer_size_applies_to_each_page() -> TestResult {
+        let mut tiff = Cursor::new(Vec::new());
+        let mut encoder = TiffEncoder::new(&mut tiff)?;
+        write_page::<colortype::Gray8, _, _>(&mut encoder, 2, 1, &[1, 2], 0)?;
+        write_page::<colortype::Gray8, _, _>(&mut encoder, 2, 1, &[3, 4], 0)?;
+
+        let image = load_from_memory_with(tiff.get_ref(), &with_decoding_buffer_size(2))?;
+        let image = Image::<u8, 2>::try_from(image)?;
+        let [first, second] = image.buffers();
+        assert_eq!(first, &[1, 2]);
+        assert_eq!(second, &[3, 4]);
+        Ok(())
+    }
+
+    #[test]
+    fn load_tiff_with_intermediate_buffer_size() -> TestResult {
+        // Uncompressed with a single strip
+        let tiff = encode::<colortype::Gray16>(2, 2, &[1, 2, 3, 4])?;
+        let options = |intermediate_buffer_size| LoadOptions {
+            intermediate_buffer_size,
+            ..LoadOptions::default()
+        };
+
+        for limit in [8, usize::MAX] {
+            let image = load_from_memory_with(&tiff, &options(limit))?;
+            assert_eq!(Image::<u16, 1>::try_from(image)?.buffer(), &[1, 2, 3, 4]);
+        }
+        assert_error(
+            load_from_memory_with(&tiff, &options(7)),
+            io::ErrorKind::OutOfMemory,
+            "limits exceeded",
+        );
         Ok(())
     }
 
