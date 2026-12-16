@@ -46,16 +46,24 @@ pub struct LoadOptions {
 
 impl Default for LoadOptions {
     fn default() -> Self {
-        let limits = Limits::default();
+        Self::from_limits(Limits::default())
+    }
+}
+
+impl LoadOptions {
+    pub fn unlimited() -> Self {
+        Self::from_limits(Limits::unlimited())
+    }
+
+    /// Private to avoid tiff-crate in pub API
+    fn from_limits(limits: Limits) -> Self {
         Self {
             decoding_buffer_size: limits.decoding_buffer_size,
             ifd_value_size: limits.ifd_value_size,
             intermediate_buffer_size: limits.intermediate_buffer_size,
         }
     }
-}
 
-impl LoadOptions {
     fn limits(&self) -> Limits {
         let mut limits = Limits::default();
         limits.decoding_buffer_size = self.decoding_buffer_size;
